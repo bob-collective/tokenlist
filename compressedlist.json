@@ -515,7 +515,7 @@
   ],
   "POL": [
     ["Polygon Ecosystem Token", "POL", "polygon-ecosystem-token", "svg"],
-    [137, "0x0000000000000000000000000000000000001010", 18, true]
+    [137, "0x0000000000000000000000000000000000000000", 18, true]
   ],
   "pumpBTC": [
     ["pumpBTC", "pumpBTC", "pumpbtc", "webp"],
