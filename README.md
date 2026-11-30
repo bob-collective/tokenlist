@@ -309,7 +309,13 @@ Set `coingeckoId` to the token's API ID from the [CoinGecko coins list](https://
 
 ### 3. Add Logo
 
-Add `logo.svg` or `logo.webp` (min 200x200px for raster).
+Add `logo.svg` or `logo.webp` (min 200x200px for raster), then strip editor metadata:
+
+```bash
+pnpm sanitize:logos
+```
+
+SVGs must be plain drawings: no scripts, event handlers, links, embedded images, animation, or references outside the file. `pnpm verify:security` lists anything it rejects.
 
 ### 4. Build
 
@@ -333,8 +339,11 @@ This updates:
 ### 5. Verify
 
 ```bash
+pnpm verify:security
 pnpm verify
 ```
+
+`pnpm build` runs both. CI runs `pnpm verify:security` on every pull request.
 
 ---
 
@@ -353,8 +362,11 @@ pnpm verify
 | `pnpm format:write`            | Apply Biome formatting                                                      |
 | `pnpm lint`                    | Run Biome lint rules                                                        |
 | `pnpm publish:assets`          | Publish token and chain logos to Cloudflare R2 and verify the public copies |
+| `pnpm sanitize:logos`          | Strip comments, metadata and trailing bytes from logos in place             |
+| `pnpm test`                    | Run the test suites under `scripts/`                                        |
 | `pnpm validate:staging-routes` | Check staging Gateway route tokens against `data/` and report missing ones  |
 | `pnpm verify`                  | Validate tokenlist schema and on-chain token data                           |
+| `pnpm verify:security`         | Check logo safety, file types and token spoofing offline                    |
 
 ---
 
