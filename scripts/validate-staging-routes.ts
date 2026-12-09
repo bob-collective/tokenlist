@@ -376,11 +376,18 @@ async function findOpenIssueWithMarker(
   }
 }
 
-type DiscordConfig = { webhookUrl: string; roleId?: string };
+type DiscordConfig = {
+  webhookUrl: string;
+  roleId?: string;
+  newMonitoringWebhookUrl?: string;
+};
 
-// DISCORD_WEBHOOK_URL is a credential (anyone holding it can post), so it is
-// only passed to fetch() and scrubbed from any error text. DISCORD_ROLE_ID is
-// the numeric ID of the role to ping; without it the message is sent unpinged.
+// DISCORD_WEBHOOK_URL and NEW_MONITORING_DISCORD_WEBHOOK_URL are credentials
+// (anyone holding one can post), so they are only passed to fetch() and
+// scrubbed from any error text. DISCORD_ROLE_ID is the numeric ID of the role
+// to ping; without it the message is sent unpinged. The optional New
+// Monitoring webhook gets an unpinged copy of every message the main webhook
+// gets, so without DISCORD_WEBHOOK_URL nothing is posted to either.
 // Read before anything else runs: a bad value found only after the issue is
 // opened would be lost, since the next run sees that issue and stays quiet.
 function discordConfig(): DiscordConfig | undefined {
@@ -391,7 +398,40 @@ function discordConfig(): DiscordConfig | undefined {
   if (roleId && !/^\d+$/.test(roleId)) {
     throw new Error('DISCORD_ROLE_ID must be a numeric Discord role ID');
   }
-  return { webhookUrl, roleId };
+  const newMonitoringWebhookUrl =
+    process.env.NEW_MONITORING_DISCORD_WEBHOOK_URL?.trim() || undefined;
+  return { webhookUrl, roleId, newMonitoringWebhookUrl };
+}
+
+type DiscordPost = {
+  label: string;
+  sentLog: string;
+  webhookUrl: string;
+  payload: { content: string; allowed_mentions: Record<string, string[]> };
+};
+
+// `redact` scrubs every configured webhook URL. It runs before snippet(), so
+// a URL cut off at the snippet limit can't leak a partial credential.
+async function postDiscord(
+  { label, webhookUrl, payload }: DiscordPost,
+  redact: (text: string) => string,
+): Promise<void> {
+  let response: Response;
+  try {
+    response = await fetch(webhookUrl, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+    });
+  } catch (error) {
+    throw new Error(`${label} request failed: ${redact(errorMessage(error))}`);
+  }
+
+  if (!response.ok) {
+    const body = snippet(redact(await response.text()));
+    throw new Error(`${label} returned HTTP ${response.status}: ${body}`);
+  }
 }
 
 async function notifyDiscord(
@@ -403,34 +443,49 @@ async function notifyDiscord(
     return;
   }
 
-  const { webhookUrl, roleId } = discord;
-  const mention = roleId ? `<@&${roleId}> ` : '';
-  const redact = (text: string) => text.split(webhookUrl).join('<webhook>');
+  const { webhookUrl, roleId, newMonitoringWebhookUrl } = discord;
+  const secrets = [webhookUrl, newMonitoringWebhookUrl].filter(
+    (url): url is string => Boolean(url),
+  );
+  const redact = (text: string) =>
+    secrets.reduce((acc, secret) => acc.split(secret).join('<webhook>'), text);
+  const message = `New tokens have been added to the staging Gateway routes and are missing from the tokenlist. Here's the GitHub issue to address: ${issueUrl}`;
 
-  let response: Response;
-  try {
-    response = await fetch(webhookUrl, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        content: `${mention}New tokens have been added to the staging Gateway routes and are missing from the tokenlist. Here's the GitHub issue to address: ${issueUrl}`,
+  const posts: DiscordPost[] = [
+    {
+      label: 'Discord webhook',
+      sentLog: 'Sent Discord message',
+      webhookUrl,
+      payload: {
+        content: `${roleId ? `<@&${roleId}> ` : ''}${message}`,
         allowed_mentions: { roles: roleId ? [roleId] : [] },
-      }),
-      signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+      },
+    },
+  ];
+  if (newMonitoringWebhookUrl) {
+    // The copy pings no one: no role mention, and allowed_mentions allows none.
+    posts.push({
+      label: 'New Monitoring Discord webhook',
+      sentLog: 'Sent Discord message copy to New Monitoring',
+      webhookUrl: newMonitoringWebhookUrl,
+      payload: { content: message, allowed_mentions: { parse: [] } },
     });
-  } catch (error) {
-    throw new Error(
-      `Discord webhook request failed: ${redact(errorMessage(error))}`,
-    );
   }
 
-  if (!response.ok) {
-    const body = redact(snippet(await response.text()));
-    throw new Error(
-      `Discord webhook returned HTTP ${response.status}: ${body}`,
-    );
+  // Each post is tried on its own, the main one first, so a broken copy can't
+  // hold back or change the main message. A failed copy still fails the job,
+  // as a failed main ping does: the next run sees the open issue and won't
+  // retry, so a failed run is the only sign a channel missed the alert.
+  const failures: string[] = [];
+  for (const post of posts) {
+    try {
+      await postDiscord(post, redact);
+      console.log(post.sentLog);
+    } catch (error) {
+      failures.push(redact(errorMessage(error)));
+    }
   }
-  console.log('Sent Discord message');
+  if (failures.length > 0) throw new Error(failures.join('; '));
 }
 
 async function reportMissing(
@@ -461,9 +516,9 @@ async function reportMissing(
   }
   console.log(`Opened #${data.number}: ${data.html_url}`);
 
-  // Only a newly opened issue pings Discord; an already-reported set stays
-  // quiet. A failed ping fails the job, but the next run sees the open issue
-  // and won't retry it.
+  // Only a newly opened issue pings Discord (and its New Monitoring copy); an
+  // already-reported set stays quiet. A failed ping fails the job, but the
+  // next run sees the open issue and won't retry it.
   await notifyDiscord(discord, data.html_url ?? `issue #${data.number}`);
 }
 

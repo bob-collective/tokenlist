@@ -31,6 +31,7 @@
     "lint": "biome lint .",
     "postbuild": "npm run verify",
     "publish:assets": "tsx ./scripts/publish-assets.ts",
+    "test": "tsx --test scripts/*.test.ts",
     "validate:staging-routes": "tsx ./scripts/validate-staging-routes.ts",
     "verify": "tsx ./scripts/verify.ts"
   },
